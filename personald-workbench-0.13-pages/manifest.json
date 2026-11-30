@@ -1,0 +1,1 @@
+{"id":"./","name":"PersonalD 日常工作台","short_name":"日常工作台","lang":"zh-CN","description":"日常、事项、心愿与月历","start_url":"./","scope":"./","display":"standalone","background_color":"#F6FAF7","theme_color":"#00C853","icons":[{"src":"icons/192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"icons/512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}
