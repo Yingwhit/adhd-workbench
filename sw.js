@@ -1,6 +1,6 @@
 
 const prefix='personald-shell:'+self.registration.scope+':';
-const cacheName=prefix+'d1a7fd8c5cf40780';
+const cacheName=prefix+'d81d0b43997166f4';
 const assets=["./app.js","./cities.js","./editor.js","./history.js","./holidays.js","./icons/192.png","./icons/512.png","./index.html","./manifest.json","./model.js","./style.css","./sync.js","./views.js"];
 const urls=new Set(assets.map(p=>new URL(p,self.registration.scope).href));
 self.addEventListener('install',event=>event.waitUntil((async()=>{

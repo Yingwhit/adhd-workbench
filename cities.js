@@ -1,4 +1,4 @@
-import {day, put, rows, uid} from './model.js';
+import {day, get, put, rows} from './model.js';
 
 const table = 'travel_periods';
 const prefix = 'dates:';
@@ -11,12 +11,6 @@ function cityRange(record) {
   const date = record.uid.startsWith(prefix) ? utcDay : day;
   const first = date(startAt);
   return {first, last:endAt == null ? first : date(endAt), city:location.trim() || '未填写地点'};
-}
-
-export function citySuggestions(doc) {
-  const names = rows(doc, table).sort((a, b) => Number(b.fields.startAt) - Number(a.fields.startAt))
-    .map(record => record.fields.location.trim()).filter(Boolean);
-  return [...new Set(names)].slice(0, 8);
 }
 
 // The v13 wire format keeps the day at UTC midnight. Small offsets inside the
@@ -32,7 +26,30 @@ export const slotOptions = Object.entries(slots).map(([value,slot]) => [value,sl
 const dayLength = 86400000;
 const clockLabel = value => String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0');
 const dayOffset = time => Number(time) - utcMillis(utcDay(time));
-const validDay = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(utcMillis(value)) && utcDay(utcMillis(value)) === value;
+const placePrefix = 'task-place:v1:';
+function placePayload(label) {
+  if (!label?.startsWith(placePrefix)) return null;
+  try { return JSON.parse(label.slice(placePrefix.length)); } catch { return null; }
+}
+export function taskPlace(doc, uid) {
+  const name = placePayload(get(doc,'task_options',uid)?.fields.groupLabel)?.name;
+  return typeof name === 'string' && name.trim() !== '常住地' ? name.trim() : '';
+}
+export function setTaskPlace(doc, uid, place) {
+  const task = get(doc,'tasks',uid);
+  if (!task || task.fields.isGroup==='1') return;
+  const fields = get(doc,'task_options',uid)?.fields;
+  const label = fields?.groupLabel ?? null;
+  const payload = placePayload(label);
+  const previousLabel = payload ? payload.previousLabel ?? null : label;
+  const name = place.trim();
+  if (name.length > 60) throw Error('地点最多 60 个字符');
+  const groupLabel = name && name !== '常住地' ? placePrefix + JSON.stringify({name,previousLabel}) : previousLabel;
+  if (groupLabel === label) return;
+  put(doc,'task_options',uid,{
+    homeOnly:null,occasion:null,leadDays:null,colorIndex:null,accent:null,sortRank:null,...fields,groupLabel
+  });
+}
 
 export function locationEntry(record) {
   const range = cityRange(record), {startAt,endAt} = record.fields;
@@ -42,34 +59,39 @@ export function locationEntry(record) {
   const timed = key && start >= 0 && end > start && end <= 1440;
   return {...range, uid:record.uid, slot:timed ? key : 'all', start:timed ? start : 0, end:timed ? end : 1440};
 }
-export function locationEntries(doc) {
-  return rows(doc,table).filter(record => record.fields.location.trim() !== '常住地').map(locationEntry);
+const minuteAt = time => { const date=new Date(time);return date.getHours()*60+date.getMinutes(); };
+
+export function locationEntries(doc, activeTasks=rows(doc,'tasks').filter(r=>!r.fields.archivedAt)) {
+  const options=new Map(rows(doc,'task_options').map(r=>[r.uid,r.fields.groupLabel]));
+  const legacy=rows(doc,table).filter(record=>record.fields.location.trim()!=='常住地').map(locationEntry);
+  const linked=activeTasks.flatMap(task=>{
+    const fields=task.fields, city=placePayload(options.get(task.uid))?.name;
+    if (typeof city!=='string' || !city.trim() || city.trim()==='常住地' || !fields.dueAt || fields.isGroup==='1') return [];
+    const startAt=Number(fields.plannedStartAt || fields.dueAt), endAt=Number(fields.dueAt);
+    const timed=Boolean(fields.plannedStartAt && fields.planTimed==='1');
+    if (!Number.isFinite(startAt)||!Number.isFinite(endAt)||(timed?endAt<=startAt:endAt<startAt)) return [];
+    return [{uid:task.uid,city:city.trim(),first:day(startAt),last:day(timed?endAt-1:endAt),
+      slot:'all',start:0,end:1440,...(timed?{startAt,endAt}:{})}];
+  });
+  return [...legacy,...linked];
 }
 export function locationsOn(entries,date) {
+  const starts = entry => entry.startAt != null ? (date===entry.first ? minuteAt(entry.startAt) : 0) : entry.start;
   return entries.filter(entry => entry.first <= date && date <= entry.last)
-    .sort((a,b) => a.start - b.start || a.end - b.end || compareText(a.city,b.city) || compareText(a.uid,b.uid));
+    .sort((a,b)=>starts(a)-starts(b)||compareText(a.city,b.city)||compareText(a.uid,b.uid));
 }
-export function setLocation(doc, input, existingUid, now=Date.now()) {
-  const {first,last,city,slot} = input;
-  if (!validDay(first) || !validDay(last) || first > last) throw Error('结束日期需在开始日期当天或之后');
-  const selected = slots[slot];
-  const start=selected?.start ?? input.start, end=selected?.end ?? input.end;
-  if (!selected || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 1440 || start >= end) throw Error('结束时间需晚于开始时间');
-  const name=city.trim();
-  if (!name || name === '常住地' || name.length > 60) throw Error('请填写 1–60 个字符的外地地点，清除记录即可恢复为常住地');
-  const record = existingUid && rows(doc,table).find(r => r.uid === existingUid);
-  if (existingUid && !record) throw Error('该地点记录已被删除，请重新添加');
-  const id = record?.uid.startsWith(prefix) ? record.uid : `${prefix}1:${now}:${uid()}:${uid()}`;
-  if (record && record.uid !== id) put(doc,table,record.uid,null);
-  const index = slotOptions.findIndex(([value]) => value === slot);
-  put(doc,table,id, {
-    startAt:String(utcMillis(first) + start),
-    endAt:String(utcMillis(last) + 10000 + index*2000 + end),
-    location:name
-  });
+export function awayAt(entries,time=Date.now()) {
+  const date=day(time), minute=minuteAt(time);
+  return entries.some(entry=>entry.startAt!=null ? time>=entry.startAt&&time<entry.endAt :
+    entry.first<=date&&date<=entry.last&&minute>=entry.start&&minute<entry.end);
 }
-
 export function locationLabel(entry) {
+  if(entry.startAt!=null){
+    const clock=time=>clockLabel(minuteAt(time));
+    const date=time=>day(time).slice(5);
+    return day(entry.startAt)===day(entry.endAt) ? clock(entry.startAt)+'–'+clock(entry.endAt) :
+      date(entry.startAt)+' '+clock(entry.startAt)+' 至 '+date(entry.endAt)+' '+clock(entry.endAt);
+  }
   return entry.slot === 'all' ? '全天' : slots[entry.slot].label + ' ' + clockLabel(entry.start) + '–' + clockLabel(entry.end);
 }
 export function locationSummary(entries) {

@@ -1,3 +1,4 @@
+import {taskPlace, setTaskPlace} from './cities.js';
 import {day,midnight,rows,get,task,namedId,ancestry,schedule,pad,shift} from './model.js';
 import {esc,option,button,address,context} from './views.js';
 const input=(key,label,value,type='text',extra='')=>'<label>'+label+'<input data-field="'+key+'" type="'+type+'" value="'+esc(value)+'" '+extra+'></label>';
@@ -43,7 +44,11 @@ export function editorHTML(doc,r){
   let html=input('title',isWish?'心愿名称':'名称',isWish?f.name:f.title,'text','class="big" maxlength="500"')+note('note',isWish?f.description:f.note);
   if(isTask&&f.completedAt)html+='<p class="hist">实际完成时间 · '+esc(new Date(Number(f.completedAt)).toLocaleString('zh-CN'))+'</p>';
   if(isWish)html+=input('need','需求等级',f.needLevel)+input('price','大致价格（元）',f.estimatedPriceCents==null?'':(Number(f.estimatedPriceCents)/100),'number','step="0.01" min="0"')+button('purchase',f.purchasedAt?'撤销已实现':'标记已实现',id);
-  if(f.isGroup!=='1')html+=scheduleFields(doc,editable);
+  if(f.isGroup!=='1'){
+    html+=scheduleFields(doc,editable);
+    if(isTask)html+=input('place','地点（可选）',taskPlace(doc,r.uid),'text','maxlength="60" placeholder="例如 上海"')+
+      '<p class="muted">'+(f.dueAt?'地点随计划时间生效，期间暂停居家提醒。':'设定具体日期后，地点才会生效。')+'</p>';
+  }
   const children=isWish?rows(doc,'wish_steps').filter(s=>s.fields.wishId===r.uid):rows(doc,'tasks').filter(t=>t.fields.parentId===r.uid && !t.fields.archivedAt);
   html+='<h3>子任务 <small>'+children.length+'</small></h3>'+children.map(ch=>'<div class="row" '+address(ch.table,ch.uid)+'>'+button('child-check',ch.fields.completedAt?'已完成':'○','aria-label="切换子任务完成状态"')+(isWish?'<input data-step="'+esc(ch.uid)+'" value="'+esc(ch.fields.title)+'" aria-label="步骤名称">'+button('delete-step','×','aria-label="删除步骤"'):button('open',esc(ch.fields.title),'class="title"'))+'</div>').join('')+'<form data-add="child"><input placeholder="输入子任务，回车添加" required></form>';
   const history=plan?series(doc,plan.uid).filter(t=>t.fields.completedAt):[];
@@ -62,6 +67,7 @@ export function editField(doc,r,k,value,checked){
     if(!value.trim())throw Error('名称不能为空');
     if(wish){const plan=wishPlan(doc,r);if(plan)plan.fields.title=value;f.name=value;}else f.title=value;return;
   }
+  if(k==='place' && !wish){setTaskPlace(doc,r.uid,value);return;}
   if(k==='note'){f[wish?'description':'note']=value;return;}
   if(k==='body'){if(!value.trim()||value.length>8000)throw Error('想法需填写 1–8000 字');f.body=value;return;}
   if(k==='need'){f.needLevel=value;return;}

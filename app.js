@@ -1,4 +1,4 @@
-import {citySuggestions, locationsOn, locationLabel, setLocation, slotOptions} from './cities.js';
+import {locationsOn, locationLabel} from './cities.js';
 import {workDay, workFields, restoreDefaultWork} from './holidays.js';
 import {changesBetween, reverseChanges, moveTasksToTrash, restoreTask, purgeTrash} from './history.js';
 import {day,midnight,rows,get,put,uid,task,wish,complete,schedule,same,reconcile} from './model.js';
@@ -59,7 +59,6 @@ function display(v){return v==null?'（空或已删除）':typeof v==='object'?J
 async function refresh(editor=true){
   const target=id,s=await state(target);if(target!==id)return;
   snapshot=s;const c=context(s.doc);renderLists(s.doc,c);renderCalendar(s.doc,c,month,layers);renderTrash(s.doc,c);conflicts();
-  if ($('#travel').open) renderLocationList();
   if(editor)showDetails();
 }
 function later(){
@@ -126,13 +125,7 @@ $('#config-form').onsubmit=async e=>{
 };
 $('#local').onclick=()=>{$('#setup').close();localStorage.setItem('personald.local','1');};
 $('#settings').onclick=openSettings;$('#sync').onclick=sync;$('#status').onclick=()=>{if(snapshot.conflicts.length)openSettings();};
-let dateSetting = day(), editingLocation = null;
-const recentCityKey = 'personald.recent-cities';
-function recentCities() {
-  try { return JSON.parse(localStorage.getItem(recentCityKey) || '[]'); }
-  catch { return []; }
-}
-
+let dateSetting = day();
 function datePlaces(date) {
   return locationsOn(context(snapshot.doc).locations,date);
 }
@@ -145,73 +138,8 @@ function openDaySettings(date) {
 }
 $('#date-settings').onclick = () => openDaySettings($('#entry-date').value || day());
 $('#date-add-task').onclick = () => { $('#calendar-date').close(); $('#day-entry').focus(); };
-$('#date-city').onclick = () => { $('#calendar-date').close(); openLocations(dateSetting); };
-$('#locations').onclick = () => openLocations(day());
-$('#close-travel').onclick = () => $('#travel').close();
-$('#travel-day').onchange = () => {
-  $('#travel-form').hidden=true;
-  renderLocationList();
-};
-
-function openLocations(date) {
-  $('#travel-day').value=date;
-  $('#travel-form').hidden=true;
-  renderLocationList();
-  $('#travel').showModal();
-}
-function renderLocationList(){
-  const places=datePlaces($('#travel-day').value);
-  $('#travel-list').innerHTML=places.map(place=>{
-    const dates=place.first===place.last?'':place.first+' 至 '+place.last+' · ';
-    return '<article class="location-row" data-location="'+esc(place.uid)+'"><strong>'+esc(place.city)+'</strong>'+
-      '<small>'+esc(dates+locationLabel(place))+'</small><div>'+button('edit-location','编辑')+
-      button('delete-location','删除','class="danger"')+'</div></article>';
-  }).join('')||'<p class="muted">常住地</p>';
-}
-
 const clock = value => String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
 const clockMinutes = value => { const [hour, minute] = value.split(':').map(Number); return hour * 60 + minute; };
-$('#city-slot').innerHTML=slotOptions.map(([value,label])=>'<option value="'+value+'">'+label+'</option>').join('');
-function showLocationFields(){
-  $('#city-hours').hidden=$('#city-slot').value!=='custom';
-  $('#city-start-time').required=$('#city-end-time').required=!$('#city-hours').hidden;
-}
-$('#city-slot').onchange=showLocationFields;
-function editLocation(place=null) {
-  editingLocation=place?.uid ?? null;
-  const date=$('#travel-day').value || day();
-  $('#city-form-title').textContent=place?'编辑地点':'新增地点';
-  $('#city-first').value=place?.first ?? date;
-  $('#city-last').value=place?.last ?? date;
-  $('#city').value=place?.city ?? '';
-  $('#city-slot').value=place?.slot ?? 'all';
-  $('#city-start-time').value=place?.slot==='custom'?clock(place.start):'09:00';
-  $('#city-end-time').value=place?.slot==='custom'&&place.end<1440?clock(place.end):'18:00';
-  showLocationFields();
-  const names=[...new Set([...recentCities(), ...citySuggestions(snapshot.doc)])].slice(0,8);
-  $('#city-suggestions').replaceChildren(...names.map(name=>{
-    const b=document.createElement('button');b.type='button';b.textContent=name;
-    b.onclick=()=>{$('#city').value=name;};return b;
-  }));
-  $('#travel-form').hidden=false;
-  $('#city').focus();
-}
-$('#add-location').onclick=()=>editLocation();
-$('#cancel-trip').onclick = () => {$('#travel-form').hidden=true;};
-$('#travel-form').onsubmit=async e=>{
-  e.preventDefault();
-  const input={first:$('#city-first').value,last:$('#city-last').value,city:$('#city').value.trim(),
-    slot:$('#city-slot').value,start:clockMinutes($('#city-start-time').value),end:clockMinutes($('#city-end-time').value)};
-  const existing=editingLocation;
-  try{
-    await change(doc=>setLocation(doc,input,existing));
-    localStorage.setItem(recentCityKey,JSON.stringify([...new Set([input.city,...recentCities()])].slice(0,8)));
-    $('#travel-day').value=input.first;
-    $('#travel-form').hidden=true;
-    renderLocationList();
-  }catch(error){fail(error);}
-};
-
 function showWorkFields() {
   const work=workDay(snapshot.doc,$('#work-day').value);
   $('#work-working').checked=work.working;
@@ -261,8 +189,7 @@ $('#entry-date').value=day();
 $('#calendar').onclick=e=>{
   if(e.target.closest('.event'))return;
   const cell=e.target.closest('.daycell');
-  if (cell && e.target.closest('.day-city')) openLocations(cell.dataset.drop);
-  else if (cell && e.target.closest('.day-number')) openDaySettings(cell.dataset.drop);
+  if (cell && e.target.closest('.day-city, .day-number')) openDaySettings(cell.dataset.drop);
   else if (cell) { $('#entry-date').value=cell.dataset.drop;$('#day-entry').focus(); }
 };
 function navigate(n){const d=new Date(midnight(month+'-01'));d.setMonth(d.getMonth()+n);month=day(+d).slice(0,7);renderCalendar(snapshot.doc,context(snapshot.doc),month,layers);}
@@ -308,17 +235,6 @@ document.addEventListener('click',async e=>{
   const action=b.dataset.action,t=targetOf(b);
   try{
     if(action==='undo'){await undoLast();return;}
-    if(action==='edit-location'||action==='delete-location'){
-      const uid=b.closest('[data-location]').dataset.location;
-      if(action==='edit-location') {
-        const place=datePlaces($('#travel-day').value).find(entry=>entry.uid===uid);
-        if(place)editLocation(place);
-      }else {
-        await change(doc=>put(doc,'travel_periods',uid,null));
-        if(editingLocation===uid)$('#travel-form').hidden=true;
-      }
-      return;
-    }
     if(action==='restore-trash'||action==='purge-trash'){
       const uid=b.closest('[data-trash]').dataset.trash;
       if(action==='restore-trash') {
@@ -409,17 +325,21 @@ document.addEventListener('drop',e=>{
 document.addEventListener('dragend',clearDrag);
 let installPrompt;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('#install').hidden=false;});
 $('#install').onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;$('#install').hidden=true;}};
-let lastVisibleDay = day();
-function refreshDay() {
-  const today = day();
-  if (today !== lastVisibleDay) {
-    lastVisibleDay = today;
+let lastVisibleDay = day(), lastAway;
+function refreshClock() {
+  if (!snapshot) return;
+  const now = day();
+  const c = context(snapshot.doc);
+  const away = c.away;
+  if (now !== lastVisibleDay) {
+    lastVisibleDay = now;
     expireTrash().then(()=>refresh(false)).catch(fail);
-  }
+  } else if (lastAway !== away) renderLists(snapshot.doc,c);
+  lastAway = away;
 }
 window.addEventListener('online',()=>{if(cfg)sync();});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshDay();if(cfg)sync();}});
-setInterval(()=>{if(!document.hidden){refreshDay();if(cfg&&!busy&&!snapshot?.conflicts.length)sync();}},30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshClock();if(cfg)sync();}});
+setInterval(()=>{if(!document.hidden){refreshClock();if(cfg&&!busy&&!snapshot?.conflicts.length)sync();}},30000);
 async function expireTrash(){
   let removed;
   await state(id,s=>{removed=purgeTrash(s.doc);});

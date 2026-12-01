@@ -1,4 +1,4 @@
-import {locationEntries, locationsOn, locationFootprints, locationSummary, locationLabel} from './cities.js';
+import {locationEntries, locationsOn, locationFootprints, locationSummary, locationLabel, awayAt} from './cities.js';
 import {workDay} from './holidays.js';
 import {trashEntries} from './history.js';
 import {day,midnight,shift,daysBetween,monday,pad,rows,get,ancestry,plannedRange} from './model.js';
@@ -21,7 +21,7 @@ export function context(doc){
   }
   const groups=[...active.filter(r=>r.fields.isGroup==='1'&&r.fields.area==='CLEANING').map(r=>group(r.uid,r.fields.title)),group('0','通用')].sort((a,b)=>a.rank-b.rank);
   const pending=active.filter(r=>r.fields.isGroup!=='1'&&!r.fields.completedAt);
-  const locations = locationEntries(doc), away = locationsOn(locations, day()).length > 0;
+  const locations = locationEntries(doc,active), away = awayAt(locations);
   const categories=new Map([['GENERAL','事项'],['STUDY','学习'],['PET','宠物'],['IDEA','想法'],['CLEANING','日常 / 家务'],...rows(doc,'categories').map(r=>[r.uid,r.fields.name])]);
   function groupId(r){return ancestry(r.uid,map,'parentId').slice(1).find(p=>p.fields.isGroup==='1'&&p.fields.area==='CLEANING')?.uid||'0';}
   return {tasks,map,active,pending,groups,groupId,away,locations,categories,settings};
@@ -56,8 +56,6 @@ export function renderLists(doc,c){
   $('wishes').innerHTML=rows(doc,'shopping_entries').sort((a,b)=>Boolean(a.fields.purchasedAt)-Boolean(b.fields.purchasedAt)).map(r=>'<div class="row" '+address(r.table,r.uid)+'>'+button('open',esc(r.fields.name),'class="title"')+'<span class="tag">'+esc(r.fields.purchasedAt?'已实现':r.fields.needLevel)+'</span></div>').join('')||vacant('暂无心愿');
   const ideas=[...c.pending.filter(r=>r.fields.area==='IDEA'),...rows(doc,'idea_points')];
   $('ideas').innerHTML=ideas.map(r=>'<div class="row" '+address(r.table,r.uid)+'>'+button('open',esc(r.fields.title||r.fields.body),'class="title"')+button('to-task','转事项','class="mini"')+button('to-wish','转心愿','class="mini"')+'</div>').join('')||vacant('暂无想法');
-  const mark=locationSummary(locationsOn(c.locations,day()));
-  $('locations').textContent='📍 '+(mark || '常住地');
   $('footprints').innerHTML=locationFootprints(c.locations)
     .map(([city, total])=>'<p>'+esc(city)+' · '+total+' 天</p>').join('')||vacant('暂无已到日期的城市记录');
 }
@@ -76,7 +74,7 @@ export function calendarEvents(doc,c,layers){
     if(!done&&!f.dueAt)continue;
     const range=plannedRange(f),span=range && range[0]<range[1];
     const [start,end]=done&&!span?[day(f.completedAt),day(f.completedAt)]:range;
-    const opt=ancestry(r.uid,c.map,'previousTaskId').map(p=>c.settings.get(p.uid)).find(Boolean);
+    const opt=ancestry(r.uid,c.map,'previousTaskId').map(p=>c.settings.get(p.uid)).find(o=>o?.occasion || o?.leadDays!=null);
     const special=opt?.occasion?opt.occasion!=='none':/生日|纪念日|birthday|anniversary/i.test(f.title);
     const color=get(doc,'categories',f.area)?.fields.color;
     const stripe=special?'#F59E0B':Number(color)?'#'+(Number(color)>>>0).toString(16).padStart(8,'0').slice(-6):f.area==='STUDY'?'#0EA5E9':'#00C853';
