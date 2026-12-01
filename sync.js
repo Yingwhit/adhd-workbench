@@ -1,4 +1,6 @@
 import {empty,key,merge,same,reconcile} from './model.js';
+import {purgeTrash} from './history.js';
+import {seedHolidays} from './holidays.js';
 
 const tables=new Set('tasks task_options categories shopping_entries wish_steps idea_points items timer_categories timer_entries work_overrides travel_periods imported_calendar_events event_alerts'.split(' '));
 const limit=8*1024*1024;
@@ -115,6 +117,8 @@ export async function synchronize(c) {
       if(result.conflicts.length) {
         await state(id,current=>{current.conflicts=result.conflicts;});return 'conflict';
       }
+      purgeTrash(result.doc);
+      seedHolidays(result.doc);
       validate(reconcile(result.doc));
       if(!remote.sha || !sameRecords(result.doc,remote.doc)) {
         await state(id,current=>{current.flight={before:s.doc,result:result.doc};});

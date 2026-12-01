@@ -18,12 +18,19 @@ export const midnight = iso => new Date(iso+'T00:00:00').getTime();
 export function shift(time,n) {const d=new Date(Number(time));d.setDate(d.getDate()+n);return d.getTime();}
 export const daysBetween = (a,b) => Math.round((Date.parse(b)-Date.parse(a))/86400000);
 export const monday = (date=day()) => day(shift(midnight(date),-((new Date(midnight(date)).getDay()+6)%7)));
+export function plannedRange(f) {
+  if (!f.dueAt) return null;
+  const start = f.plannedStartAt || f.dueAt;
+  const end = f.planTimed === '1' && Number(f.dueAt) > Number(start) ? Number(f.dueAt) - 1 : f.dueAt;
+  return [day(start), day(end)];
+}
 export function schedule(f,target,from) {
   if(target==='week'||target==='none') {
     Object.assign(f,{dueAt:null,planScope:target,weekOf:target==='week'?monday():null,autoDue:'0',reminderEnabled:'0'});
     delete f.plannedStartAt; delete f.planTimed; return;
   }
-  if(f.completedAt) {f.completedAt=String(shift(f.completedAt,daysBetween(day(f.completedAt),target)));return;}
+  const range=plannedRange(f);
+  if(f.completedAt && (!range || range[0] >= range[1])) {f.completedAt=String(shift(f.completedAt,daysBetween(day(f.completedAt),target)));return;}
   const first=f.plannedStartAt || f.dueAt;
   const delta=first?daysBetween(from || day(first),target):0;
   if(f.plannedStartAt) f.plannedStartAt=String(shift(f.plannedStartAt,delta));

@@ -35,12 +35,13 @@ export function editorHTML(doc,r){
   const f=r.fields,isWish=r.table==='shopping_entries',isTask=r.table==='tasks',id=address(r.table,r.uid);
   if(r.table==='idea_points')return note('body',f.body)+button('to-task','转事项',id)+button('to-wish','转心愿',id)+button('delete','删除想法','class="danger"');
   if(!isWish&&!isTask){
-    const lines=r.table==='travel_periods'?[f.location||'外出',day(f.startAt)+' 至 '+(f.endAt?day(f.endAt):'现在')]:r.table==='timer_entries'?[f.title,Math.round(Number(f.elapsedSeconds)/60)+' 分钟',day(f.completedAt)]:[f.title,f.calendarName,day(f.startAt)+' 至 '+day(f.endAt)];
+    const lines=r.table==='timer_entries'?[f.title,Math.round(Number(f.elapsedSeconds)/60)+' 分钟',day(f.completedAt)]:[f.title,f.calendarName,day(f.startAt)+' 至 '+day(f.endAt)];
     return lines.map(v=>'<p>'+esc(v)+'</p>').join('');
   }
   const plan=isWish?wishPlan(doc,r):r;
   const editable=plan||{uid:'',fields:task(f.name)};
   let html=input('title',isWish?'心愿名称':'名称',isWish?f.name:f.title,'text','class="big" maxlength="500"')+note('note',isWish?f.description:f.note);
+  if(isTask&&f.completedAt)html+='<p class="hist">实际完成时间 · '+esc(new Date(Number(f.completedAt)).toLocaleString('zh-CN'))+'</p>';
   if(isWish)html+=input('need','需求等级',f.needLevel)+input('price','大致价格（元）',f.estimatedPriceCents==null?'':(Number(f.estimatedPriceCents)/100),'number','step="0.01" min="0"')+button('purchase',f.purchasedAt?'撤销已实现':'标记已实现',id);
   if(f.isGroup!=='1')html+=scheduleFields(doc,editable);
   const children=isWish?rows(doc,'wish_steps').filter(s=>s.fields.wishId===r.uid):rows(doc,'tasks').filter(t=>t.fields.parentId===r.uid && !t.fields.archivedAt);

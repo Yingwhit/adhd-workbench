@@ -6,3 +6,31 @@ dialog,#drawer{background:white;color:var(--ink)}dialog{width:min(440px,92vw);bo
 @media(max-width:1080px){main{grid-template-columns:minmax(0,36fr) minmax(0,64fr)}.right{grid-template-columns:160px minmax(0,1fr)}}@media(max-width:780px){main{display:flex;flex-direction:column}.right{position:static;height:auto;grid-template-columns:minmax(120px,.32fr) minmax(0,1fr)}.top{height:auto;min-height:58px;padding:8px}.brand strong{font-size:15px}.actions{gap:3px}.actions button{padding:4px}.week{min-height:88px}}@media(prefers-reduced-motion:reduce){#drawer{transition:none}}
 
 form.calendar-input{margin:2px 10px 4px}form.calendar-input input[type=date]{flex:0 0 114px;font-size:12px;color:var(--deep)}.day-number{background:transparent;border:0;border-radius:5px;padding:1px 4px;font-size:12px;color:inherit}.row input[data-step]{flex:1}.actions #geo{max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.day-heading{display:flex;align-items:center;gap:2px;min-width:0}
+.day-heading .day-number{flex:none}
+.day-heading .day-city{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:0;background:transparent;padding:0;color:var(--deep);font-size:10px;text-align:left}
+#city-suggestions{display:flex;gap:6px;overflow-x:auto;margin:8px 0}
+#city-suggestions button{white-space:nowrap}
+dialog .inline-choice{display:flex;align-items:center;gap:8px}
+dialog .inline-choice input{width:auto}
+dialog [hidden]{display:none}
+#calendar-date>div{padding:16px}
+#footprints p{font-size:13px;margin:6px 0 0}
+.day-heading{position:relative}
+.work-badge{flex:none;margin-left:auto;padding:0 2px;border-radius:3px;font-size:9px;font-weight:700;line-height:14px}
+.work-badge.makeup{color:#9a3412;background:#ffedd5}
+.work-badge.rest{color:#1e40af;background:#dbeafe}
+#calendar-day-locations{white-space:pre-line;color:var(--muted)}
+.dialog-head,.list-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.dialog-head button{border:0;padding:2px 8px;font-size:19px}
+.location-row,.trash-row{display:grid;gap:4px;padding:8px 0;border-bottom:1px solid var(--line)}
+.location-row small,.trash-row small{color:var(--muted)}
+.location-row div,.trash-row div{display:flex;gap:6px}
+.location-row button,.trash-row button,#clear-tasks{font-size:12px}
+#add-location,#work-from-settings{margin-top:10px}
+#travel-form{border-top:1px solid var(--line);margin-top:10px}
+#travel-form h3{margin:10px 0 4px;font-size:14px}
+#locations{max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#trash-count{border-radius:8px;background:var(--mint);color:var(--deep);padding:1px 5px}
+.form-error{font-size:13px;color:#9a3412}

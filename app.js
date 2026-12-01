@@ -1,22 +1,40 @@
-import {day,midnight,shift,daysBetween,monday,rows,get,put,uid,task,wish,complete,schedule,same,namedId,reconcile,ancestry} from './model.js';
-import {account,config,setConfig,state,synchronize,adoptOffline} from './sync.js';
-import {context,esc,button,renderLists,renderCalendar,layerNames} from './views.js';
+import {citySuggestions, locationsOn, locationLabel, setLocation, slotOptions} from './cities.js';
+import {workDay, workFields, restoreDefaultWork} from './holidays.js';
+import {changesBetween, reverseChanges, moveTasksToTrash, restoreTask, purgeTrash} from './history.js';
+import {day,midnight,rows,get,put,uid,task,wish,complete,schedule,same,reconcile} from './model.js';
+import {account,config,setConfig,state,synchronize,adoptOffline,validate} from './sync.js';
+import {context,esc,button,renderLists,renderCalendar,renderTrash,layerNames} from './views.js';
 import {editorHTML,editField,wishPlan} from './editor.js';
 const $=s=>document.querySelector(s);
-let cfg=config(),id=account(cfg),snapshot,selection=null,month=day().slice(0,7),timer,toastTimer,undo=null,busy=false,pending=false;
+let cfg=config(),id=account(cfg),snapshot,selection=null,month=day().slice(0,7),timer,toastTimer,busy=false,pending=false;
+const undoJournal=[];
+let undoBusy=false;
 const channel=new BroadcastChannel('personald.workbench.updates');
-const layers={planned:true,done:true,imports:true,focus:true,routines:false,trips:true,...JSON.parse(localStorage.getItem('personald.layers')||'{}')};
+const layers={planned:true,done:true,imports:true,focus:true,routines:false,locations:true,work:true,...JSON.parse(localStorage.getItem('personald.layers')||'{}')};
 function status(message,mode){$('#status').textContent=message;$('#status').dataset.state=mode;$('#status').title=message;}
-function notice(message,action=null){
-  clearTimeout(toastTimer);undo=action;const toast=$('#toast');toast.hidden=false;toast.textContent=message;
-  if(action){const b=document.createElement('button');b.textContent='撤销';b.dataset.action='undo';toast.append(b);}
-  toastTimer=setTimeout(()=>{toast.hidden=true;undo=null;},action?3000:4500);
+function notice(message,canUndo=false){
+  clearTimeout(toastTimer);
+  const toast=$('#toast');toast.hidden=false;toast.textContent=message;
+  if(canUndo){const b=document.createElement('button');b.textContent='撤销';b.dataset.action='undo';toast.append(b);}
+  toastTimer=setTimeout(()=>{toast.hidden=true;},canUndo?6000:4500);
 }
-function fail(e){notice(e.message||'操作失败');}
+function fail(e){
+  const message=e.message||'操作失败';
+  const dialog=document.querySelector('dialog[open]');
+  if(!dialog){notice(message);return;}
+  let error=dialog.querySelector('.form-error');
+  if(!error){
+    error=document.createElement('p');
+    error.className='form-error';error.setAttribute('role','alert');
+    dialog.append(error);
+  }
+  error.textContent=message;
+}
+document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('close',()=>dialog.querySelector('.form-error')?.remove()));
 function showDetails(){
   const drawer=$('#drawer'),r=selection&&get(snapshot.doc,selection.table,selection.uid);
   if(!r){selection=null;drawer.inert=true;drawer.classList.remove('open');return;}
-  $('#detail-label').textContent=({tasks:r.fields.area==='CLEANING'?'日常详情':'事项详情',shopping_entries:'心愿详情',idea_points:'随手想法',travel_periods:'外出足迹',timer_entries:'计时记录',imported_calendar_events:'手机日历'})[r.table];
+  $('#detail-label').textContent=({tasks:r.fields.area==='CLEANING'?'日常详情':'事项详情',shopping_entries:'心愿详情',idea_points:'随手想法',timer_entries:'计时记录',imported_calendar_events:'手机日历'})[r.table];
   const focus=drawer.contains(document.activeElement)?document.activeElement:null;
   const field=focus?.dataset.field,step=focus?.dataset.step,pos=focus?.selectionStart;
   const childInput=drawer.querySelector('[data-add="child"] input');
@@ -40,18 +58,46 @@ function conflicts(){
 function display(v){return v==null?'（空或已删除）':typeof v==='object'?JSON.stringify(v.fields??v):v;}
 async function refresh(editor=true){
   const target=id,s=await state(target);if(target!==id)return;
-  snapshot=s;const c=context(s.doc);renderLists(s.doc,c);renderCalendar(s.doc,c,month,layers);conflicts();
+  snapshot=s;const c=context(s.doc);renderLists(s.doc,c);renderCalendar(s.doc,c,month,layers);renderTrash(s.doc,c);conflicts();
+  if ($('#travel').open) renderLocationList();
   if(editor)showDetails();
 }
 function later(){
   if(!cfg){status('仅保存在本机','local');return;}
   clearTimeout(timer);status('等待同步','pending');timer=setTimeout(sync,2000);
 }
-async function change(edit,{editor=true}={}){
+async function change(edit,{editor=true,undoLabel=null}={}){
   const target=id;
-  await state(target,s=>{edit(s.doc);reconcile(s.doc);});
+  let patch;
+  await state(target,s=>{
+    const previous=undoLabel?structuredClone(s.doc):null;
+    edit(s.doc);
+    reconcile(s.doc);
+    if(previous) patch=changesBetween(previous,s.doc);
+  });
+  if(patch && !patch.length)return;
   channel.postMessage(target);
-  if(target===id){await refresh(editor);later();}
+  if(target===id){
+    later();
+    if(patch) {
+      undoJournal.push(patch);
+      if(undoJournal.length>15)undoJournal.shift();
+      notice(undoLabel,true);
+    }
+    await refresh(editor);
+  }
+}
+
+async function undoLast(){
+  if(undoBusy || !undoJournal.length)return;
+  const patch=undoJournal.pop(), target=id;
+  undoBusy=true;
+  try{
+    await change(doc=>{reverseChanges(doc,patch);validate(reconcile(doc));});
+    if(id===target) notice('已撤销');
+  }catch(error){
+    fail(error);
+  }finally{undoBusy=false;}
 }
 async function sync(){
   if(!cfg){openSettings();return;}
@@ -59,7 +105,7 @@ async function sync(){
   const target=id,c=cfg;busy=true;status('同步中…','pending');
   try{
     const result=await synchronize(c);channel.postMessage(target);
-    if(target===id){await refresh();if(result==='conflict'){status('有冲突 · 请处理','error');openSettings();}else status('已同步 '+new Date(snapshot.last).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}),'ok');}
+    if(target===id){await refresh();if(result==='conflict'){status('有冲突 · 请处理','error');openSettings();}else if(!same(snapshot.doc,snapshot.base)){later();}else status('已同步 '+new Date(snapshot.last).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}),'ok');}
   }catch(e){if(target===id)status(e.message||'同步失败','error');}
   finally{busy=false;if(pending){pending=false;later();}}
 }
@@ -74,29 +120,150 @@ $('#config-form').onsubmit=async e=>{
     const c={repo:$('#repo').value.trim(),branch:$('#branch').value.trim(),path:$('#path').value.trim(),token:$('#token').value.trim()||cfg?.token||''};
     setConfig(c);
     if(!cfg)await adoptOffline(c);
+    if(id!==account(c)) undoJournal.length=0;
     cfg=c;id=account(c);selection=null;$('#token').value='';$('#setup').close();await refresh();await sync();
   }catch(err){fail(err);}
 };
 $('#local').onclick=()=>{$('#setup').close();localStorage.setItem('personald.local','1');};
 $('#settings').onclick=openSettings;$('#sync').onclick=sync;$('#status').onclick=()=>{if(snapshot.conflicts.length)openSettings();};
-$('#geo').onclick=()=>change(doc=>{
-  const active=rows(doc,'travel_periods').filter(r=>!r.fields.endAt);
-  if(active.length){for(const r of active)r.fields.endAt=String(Math.max(Date.now(),Number(r.fields.startAt)));}
-  else put(doc,'travel_periods',uid(),{startAt:String(Date.now()),endAt:null,location:''});
-}).catch(fail);
-let tripId;
-$('#edit-city').onclick=()=>{
-  const trip=context(snapshot.doc).away;if(!trip)return;
-  tripId=trip.uid;$('#city').value=trip.fields.location;$('#travel').showModal();
+let dateSetting = day(), editingLocation = null;
+const recentCityKey = 'personald.recent-cities';
+function recentCities() {
+  try { return JSON.parse(localStorage.getItem(recentCityKey) || '[]'); }
+  catch { return []; }
+}
+
+function datePlaces(date) {
+  return locationsOn(context(snapshot.doc).locations,date);
+}
+function openDaySettings(date) {
+  dateSetting = date;
+  $('#entry-date').value = date;
+  $('#calendar-date-label').textContent = date;
+  $('#calendar-day-locations').textContent = datePlaces(date).map(place=>locationLabel(place)+' · '+place.city).join('\n') || '常住地';
+  $('#calendar-date').showModal();
+}
+$('#date-settings').onclick = () => openDaySettings($('#entry-date').value || day());
+$('#date-add-task').onclick = () => { $('#calendar-date').close(); $('#day-entry').focus(); };
+$('#date-city').onclick = () => { $('#calendar-date').close(); openLocations(dateSetting); };
+$('#locations').onclick = () => openLocations(day());
+$('#close-travel').onclick = () => $('#travel').close();
+$('#travel-day').onchange = () => {
+  $('#travel-form').hidden=true;
+  renderLocationList();
 };
-$('#travel-form').onsubmit=e=>{e.preventDefault();const location=$('#city').value.trim(),trip=tripId;
-  change(doc=>{const r=get(doc,'travel_periods',trip);if(r)r.fields.location=location;}).catch(fail);$('#travel').close();
+
+function openLocations(date) {
+  $('#travel-day').value=date;
+  $('#travel-form').hidden=true;
+  renderLocationList();
+  $('#travel').showModal();
+}
+function renderLocationList(){
+  const places=datePlaces($('#travel-day').value);
+  $('#travel-list').innerHTML=places.map(place=>{
+    const dates=place.first===place.last?'':place.first+' 至 '+place.last+' · ';
+    return '<article class="location-row" data-location="'+esc(place.uid)+'"><strong>'+esc(place.city)+'</strong>'+
+      '<small>'+esc(dates+locationLabel(place))+'</small><div>'+button('edit-location','编辑')+
+      button('delete-location','删除','class="danger"')+'</div></article>';
+  }).join('')||'<p class="muted">常住地</p>';
+}
+
+const clock = value => String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
+const clockMinutes = value => { const [hour, minute] = value.split(':').map(Number); return hour * 60 + minute; };
+$('#city-slot').innerHTML=slotOptions.map(([value,label])=>'<option value="'+value+'">'+label+'</option>').join('');
+function showLocationFields(){
+  $('#city-hours').hidden=$('#city-slot').value!=='custom';
+  $('#city-start-time').required=$('#city-end-time').required=!$('#city-hours').hidden;
+}
+$('#city-slot').onchange=showLocationFields;
+function editLocation(place=null) {
+  editingLocation=place?.uid ?? null;
+  const date=$('#travel-day').value || day();
+  $('#city-form-title').textContent=place?'编辑地点':'新增地点';
+  $('#city-first').value=place?.first ?? date;
+  $('#city-last').value=place?.last ?? date;
+  $('#city').value=place?.city ?? '';
+  $('#city-slot').value=place?.slot ?? 'all';
+  $('#city-start-time').value=place?.slot==='custom'?clock(place.start):'09:00';
+  $('#city-end-time').value=place?.slot==='custom'&&place.end<1440?clock(place.end):'18:00';
+  showLocationFields();
+  const names=[...new Set([...recentCities(), ...citySuggestions(snapshot.doc)])].slice(0,8);
+  $('#city-suggestions').replaceChildren(...names.map(name=>{
+    const b=document.createElement('button');b.type='button';b.textContent=name;
+    b.onclick=()=>{$('#city').value=name;};return b;
+  }));
+  $('#travel-form').hidden=false;
+  $('#city').focus();
+}
+$('#add-location').onclick=()=>editLocation();
+$('#cancel-trip').onclick = () => {$('#travel-form').hidden=true;};
+$('#travel-form').onsubmit=async e=>{
+  e.preventDefault();
+  const input={first:$('#city-first').value,last:$('#city-last').value,city:$('#city').value.trim(),
+    slot:$('#city-slot').value,start:clockMinutes($('#city-start-time').value),end:clockMinutes($('#city-end-time').value)};
+  const existing=editingLocation;
+  try{
+    await change(doc=>setLocation(doc,input,existing));
+    localStorage.setItem(recentCityKey,JSON.stringify([...new Set([input.city,...recentCities()])].slice(0,8)));
+    $('#travel-day').value=input.first;
+    $('#travel-form').hidden=true;
+    renderLocationList();
+  }catch(error){fail(error);}
 };
-$('#cancel-trip').onclick=()=>$('#travel').close();
+
+function showWorkFields() {
+  const work=workDay(snapshot.doc,$('#work-day').value);
+  $('#work-working').checked=work.working;
+  $('#work-first').value=clock(work.start);
+  $('#work-last').value=clock(work.end);
+  $('#work-hours').hidden=!work.working;
+}
+function openWork(date) {
+  $('#work-day').value=date;
+  showWorkFields();
+  $('#work-date').showModal();
+}
+$('#date-work').onclick=()=>{$('#calendar-date').close();openWork(dateSetting);};
+$('#work-from-settings').onclick=()=>{$('#setup').close();openWork($('#entry-date').value || day());};
+$('#work-day').onchange=showWorkFields;
+$('#work-working').onchange = e => { $('#work-hours').hidden = !e.target.checked; };
+$('#work-date-form').onsubmit = async e => {
+  e.preventDefault();
+  const date = $('#work-day').value, working = $('#work-working').checked;
+  const start = working ? clockMinutes($('#work-first').value) : 540;
+  const end = working ? clockMinutes($('#work-last').value) : 1110;
+  if (!(start < end)) { fail(Error('下班时间需晚于上班时间')); return; }
+  try {
+    await change(doc => put(doc, 'work_overrides', date, workFields(working,start,end)));
+    $('#work-date').close();
+  } catch (error) { fail(error); }
+};
+$('#work-reset').onclick = async () => {
+  const date = $('#work-day').value;
+  if(!date)return;
+  try {
+    await change(doc => restoreDefaultWork(doc,date));
+    $('#work-date').close();
+  } catch (error) { fail(error); }
+};
+$('#work-cancel').onclick = () => $('#work-date').close();
+$('#trash-open').onclick=()=>$('#trash').showModal();
+$('#trash-close').onclick=()=>$('#trash').close();
+$('#clear-tasks').onclick=()=>{
+  if(!confirm('把「全部事项」中的待办移到回收站？'))return;
+  change(doc=>{
+    const tasks=context(doc).pending.filter(r=>!['CLEANING','IDEA','ITEMS'].includes(r.fields.area));
+    moveTasksToTrash(doc,tasks);
+  },{undoLabel:'待办已移入回收站'}).catch(fail);
+};
 $('#entry-date').value=day();
 $('#calendar').onclick=e=>{
   if(e.target.closest('.event'))return;
-  const cell=e.target.closest('.daycell');if(cell){$('#entry-date').value=cell.dataset.drop;$('#day-entry').focus();}
+  const cell=e.target.closest('.daycell');
+  if (cell && e.target.closest('.day-city')) openLocations(cell.dataset.drop);
+  else if (cell && e.target.closest('.day-number')) openDaySettings(cell.dataset.drop);
+  else if (cell) { $('#entry-date').value=cell.dataset.drop;$('#day-entry').focus(); }
 };
 function navigate(n){const d=new Date(midnight(month+'-01'));d.setMonth(d.getMonth()+n);month=day(+d).slice(0,7);renderCalendar(snapshot.doc,context(snapshot.doc),month,layers);}
 $('#prev').onclick=()=>navigate(-1);$('#next').onclick=()=>navigate(1);$('#today').onclick=()=>{month=day().slice(0,7);navigate(0);};
@@ -124,25 +291,12 @@ document.addEventListener('submit',async e=>{
 });
 function targetOf(el){const host=el.closest('[data-id]');return host?{table:host.dataset.table,uid:host.dataset.id}:selection;}
 async function finish(t){
-  let before,after,nextBefore,nextAfter,nextId,stamp=String(Date.now());
-  await change(doc=>{
-    const r=get(doc,'tasks',t.uid);if(!r || r.fields.completedAt || r.fields.isGroup==='1')return;
-    before=structuredClone(r.fields);nextId=namedId('next:'+r.uid);nextBefore=structuredClone(get(doc,'tasks',nextId)?.fields);
-    complete(doc,r.uid,stamp);after=structuredClone(r.fields);nextAfter=structuredClone(get(doc,'tasks',nextId)?.fields);
-  });
-  if(!before)return;
-  notice('已完成「'+before.title+'」',async()=>change(doc=>{
-    const r=get(doc,'tasks',t.uid);
-    if(!same(r?.fields,after)||!same(get(doc,'tasks',nextId)?.fields,nextAfter)||
-      (!nextBefore && nextAfter && rows(doc,'tasks').some(x=>x.fields.parentId===nextId || x.fields.previousTaskId===nextId)))throw Error('后续记录已变动，请查看完成历史');
-    put(doc,'tasks',t.uid,before);if(!nextBefore&&nextAfter)put(doc,'tasks',nextId,null);
-  }));
+  await change(doc=>complete(doc,t.uid),{undoLabel:'已完成'});
 }
 function remove(doc,r){
   if(r.table==='tasks'){
-    for(const child of rows(doc,'tasks'))if(child.fields.parentId===r.uid)child.fields.parentId=r.fields.parentId;
-    for(const idea of rows(doc,'idea_points'))if(idea.fields.taskId===r.uid)put(doc,idea.table,idea.uid,null);
-    if(get(doc,'task_options',r.uid))put(doc,'task_options',r.uid,null);
+    moveTasksToTrash(doc,[r]);
+    return;
   }else if(r.table==='shopping_entries'){
     for(const s of rows(doc,'wish_steps'))if(s.fields.wishId===r.uid)put(doc,s.table,s.uid,null);
     const p=wishPlan(doc,r);if(p&&!p.fields.completedAt)remove(doc,p);
@@ -153,13 +307,35 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-action]');if(!b)return;
   const action=b.dataset.action,t=targetOf(b);
   try{
-    if(action==='undo'){const fn=undo;$('#toast').hidden=true;undo=null;if(fn)await fn();return;}
+    if(action==='undo'){await undoLast();return;}
+    if(action==='edit-location'||action==='delete-location'){
+      const uid=b.closest('[data-location]').dataset.location;
+      if(action==='edit-location') {
+        const place=datePlaces($('#travel-day').value).find(entry=>entry.uid===uid);
+        if(place)editLocation(place);
+      }else {
+        await change(doc=>put(doc,'travel_periods',uid,null));
+        if(editingLocation===uid)$('#travel-form').hidden=true;
+      }
+      return;
+    }
+    if(action==='restore-trash'||action==='purge-trash'){
+      const uid=b.closest('[data-trash]').dataset.trash;
+      if(action==='restore-trash') {
+        await change(doc=>{restoreTask(doc,uid);validate(reconcile(doc));});
+        notice('事项已恢复');
+      } else if(confirm('彻底删除这条记录？删除后无法从回收站恢复。')){
+        await change(doc=>purgeTrash(doc,Date.now(),uid));
+        notice('已彻底删除');
+      }
+      return;
+    }
     if(action==='choose'){const f=snapshot.conflicts[Number(b.dataset.index)];if(f){await state(id,s=>{s.choices[f.code]=b.dataset.choice==='1';});await sync();}return;}
     if(!t)return;
     if(action==='open'){selection=t;showDetails();return;}
     if(action==='complete'){await finish(t);return;}
     if(action==='delete-step'&&!confirm('删除这个心愿步骤？'))return;
-    if(action==='delete'&&!confirm('删除这条记录？与其关联的想法或心愿步骤也会删除。'))return;
+    if(action==='delete'&&t.table!=='tasks'&&!confirm('删除这条记录？关联内容也会删除。'))return;
     await change(doc=>{
       const r=get(doc,t.table,t.uid);if(!r)return;
       if(action==='child-check'){
@@ -176,7 +352,8 @@ document.addEventListener('click',async e=>{
           if(r.table==='tasks')r.fields.archivedAt=String(Date.now());else put(doc,r.table,r.uid,null);
         }
       }
-    });
+    },{undoLabel:action==='delete'&&t.table==='tasks'?'已移入回收站':
+      ['delete','delete-step'].includes(action)?'已删除':action==='child-check'||action==='purchase'?'完成状态已更新':null});
   }catch(err){fail(err);}
 });
 function fieldEvent(e){
@@ -190,12 +367,19 @@ function fieldEvent(e){
     const r=get(doc,t.table,t.uid);if(!r)throw Error('记录已被移除');
     if(step){const s=get(doc,'wish_steps',step);if(s&&value.trim())s.fields.title=value;}
     else editField(doc,r,k,value,checked);
-  },{editor:['mode','timed','area','repeat','reminder'].includes(k)}).catch(err=>{fail(err);if(!text)showDetails();});
+  },{editor:['mode','timed','area','repeat','reminder'].includes(k),undoLabel:['mode','startDay','endDay','start','end','date','week','parent','area'].includes(k)?'事项安排已更新':null}).catch(err=>{fail(err);if(!text)showDetails();});
 }
 $('#editor').addEventListener('input',fieldEvent);$('#editor').addEventListener('change',fieldEvent);
 $('#layer-options').onchange=e=>{layers[e.target.dataset.layer]=e.target.checked;localStorage.setItem('personald.layers',JSON.stringify(layers));renderCalendar(snapshot.doc,context(snapshot.doc),month,layers);};
 function closeEditor(){selection=null;showDetails();}
-$('#close').onclick=closeEditor;document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('dialog[open]')){closeEditor();$('#layer-options').hidden=true;}});
+$('#close').onclick=closeEditor;
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!document.querySelector('dialog[open]')){closeEditor();$('#layer-options').hidden=true;}
+  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&!e.isComposing&&e.key.toLowerCase()==='z'&&
+    !e.target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false])')&&undoJournal.length){
+    e.preventDefault();undoLast();
+  }
+});
 let drag=null,highlight=null;
 function dropAt(e){
   if(e.target.closest('.weekly'))return $('.weekly');
@@ -220,12 +404,33 @@ document.addEventListener('drop',e=>{
   change(doc=>{const r=get(doc,'tasks',current.id);if(!r)return;
     if(target==='week'&&r.fields.completedAt)throw Error('已完成记录只能调整完成日期');
     schedule(r.fields,target,current.from);
-  }).catch(fail);
+  },{undoLabel:'已移动事项'}).catch(fail);
 });
 document.addEventListener('dragend',clearDrag);
 let installPrompt;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('#install').hidden=false;});
 $('#install').onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;$('#install').hidden=true;}};
-window.addEventListener('online',()=>{if(cfg)sync();});document.addEventListener('visibilitychange',()=>{if(cfg&&!document.hidden)sync();});
-setInterval(()=>{if(cfg&&!busy&&!document.hidden&&!snapshot?.conflicts.length)sync();},30000);
+let lastVisibleDay = day();
+function refreshDay() {
+  const today = day();
+  if (today !== lastVisibleDay) {
+    lastVisibleDay = today;
+    expireTrash().then(()=>refresh(false)).catch(fail);
+  }
+}
+window.addEventListener('online',()=>{if(cfg)sync();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshDay();if(cfg)sync();}});
+setInterval(()=>{if(!document.hidden){refreshDay();if(cfg&&!busy&&!snapshot?.conflicts.length)sync();}},30000);
+async function expireTrash(){
+  let removed;
+  await state(id,s=>{removed=purgeTrash(s.doc);});
+  if(removed){channel.postMessage(id);later();}
+}
+await expireTrash();
 await refresh();if(cfg)sync();else{status('仅保存在本机','local');if(!localStorage.getItem('personald.local'))openSettings();}
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(fail);
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(registration=>{
+    document.addEventListener('visibilitychange',()=>{
+      if(!document.hidden)registration.update().catch(()=>{});
+    });
+  }).catch(fail);
+}

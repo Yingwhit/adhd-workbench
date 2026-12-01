@@ -1,4 +1,7 @@
-import {day,midnight,shift,daysBetween,monday,pad,rows,get,ancestry} from './model.js';
+import {locationEntries, locationsOn, locationFootprints, locationSummary, locationLabel} from './cities.js';
+import {workDay} from './holidays.js';
+import {trashEntries} from './history.js';
+import {day,midnight,shift,daysBetween,monday,pad,rows,get,ancestry,plannedRange} from './model.js';
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const address=(table,id)=>'data-table="'+esc(table)+'" data-id="'+esc(id)+'"';
 export const button=(action,label,attr='')=>'<button type="button" data-action="'+action+'" '+attr+'>'+label+'</button>';
@@ -18,10 +21,10 @@ export function context(doc){
   }
   const groups=[...active.filter(r=>r.fields.isGroup==='1'&&r.fields.area==='CLEANING').map(r=>group(r.uid,r.fields.title)),group('0','通用')].sort((a,b)=>a.rank-b.rank);
   const pending=active.filter(r=>r.fields.isGroup!=='1'&&!r.fields.completedAt);
-  const trips=rows(doc,'travel_periods'),away=trips.find(r=>!r.fields.endAt);
+  const locations = locationEntries(doc), away = locationsOn(locations, day()).length > 0;
   const categories=new Map([['GENERAL','事项'],['STUDY','学习'],['PET','宠物'],['IDEA','想法'],['CLEANING','日常 / 家务'],...rows(doc,'categories').map(r=>[r.uid,r.fields.name])]);
   function groupId(r){return ancestry(r.uid,map,'parentId').slice(1).find(p=>p.fields.isGroup==='1'&&p.fields.area==='CLEANING')?.uid||'0';}
-  return {tasks,map,active,pending,groups,groupId,away,trips,categories,settings};
+  return {tasks,map,active,pending,groups,groupId,away,locations,categories,settings};
 }
 function labelDate(f){return f.dueAt?day(f.dueAt).slice(5).replace('-','/'):(f.planScope==='week'?'周计划':'');}
 function row(r,weekly=false){
@@ -45,6 +48,7 @@ export function renderLists(doc,c){
     }).join('')+'</div></div>';
   }).join('') || vacant('还没有待做日常');
   const ordinary=c.pending.filter(r=>!['CLEANING','IDEA','ITEMS'].includes(r.fields.area)).sort((a,b)=>Number(a.fields.dueAt||Infinity)-Number(b.fields.dueAt||Infinity));
+  $('clear-tasks').hidden=!ordinary.length;
   $('task-count').textContent=ordinary.length;$('tasks').innerHTML=ordinary.map(r=>row(r)).join('')||vacant('暂无待办事项');
   const weekly=c.pending.filter(r=>r.fields.planScope==='week'&&!r.fields.dueAt&&r.fields.weekOf===monday()&&r.fields.area!=='CLEANING');
   $('week-count').textContent=weekly.length;$('week-range').textContent=monday().slice(5)+' — '+day(shift(midnight(monday()),6)).slice(5);
@@ -52,10 +56,12 @@ export function renderLists(doc,c){
   $('wishes').innerHTML=rows(doc,'shopping_entries').sort((a,b)=>Boolean(a.fields.purchasedAt)-Boolean(b.fields.purchasedAt)).map(r=>'<div class="row" '+address(r.table,r.uid)+'>'+button('open',esc(r.fields.name),'class="title"')+'<span class="tag">'+esc(r.fields.purchasedAt?'已实现':r.fields.needLevel)+'</span></div>').join('')||vacant('暂无心愿');
   const ideas=[...c.pending.filter(r=>r.fields.area==='IDEA'),...rows(doc,'idea_points')];
   $('ideas').innerHTML=ideas.map(r=>'<div class="row" '+address(r.table,r.uid)+'>'+button('open',esc(r.fields.title||r.fields.body),'class="title"')+button('to-task','转事项','class="mini"')+button('to-wish','转心愿','class="mini"')+'</div>').join('')||vacant('暂无想法');
-  $('edit-city').hidden=!c.away;
-  $('geo').textContent=c.away?'✈️ 外出中'+(c.away.fields.location?' · '+c.away.fields.location:''):'📍 常住地';
+  const mark=locationSummary(locationsOn(c.locations,day()));
+  $('locations').textContent='📍 '+(mark || '常住地');
+  $('footprints').innerHTML=locationFootprints(c.locations)
+    .map(([city, total])=>'<p>'+esc(city)+' · '+total+' 天</p>').join('')||vacant('暂无已到日期的城市记录');
 }
-export const layerNames={planned:'待办事项',done:'已完成事项',imports:'手机日历',focus:'计时记录',routines:'家务完成记录',trips:'外出足迹'};
+export const layerNames={planned:'待办事项',done:'已完成事项',imports:'手机日历',focus:'计时记录',routines:'家务完成记录',locations:'位置标记',work:'班/假显示'};
 function dateRange(start,end,exclusive=false,utc=false){
   const local=utc?t=>new Date(Number(t)).toISOString().slice(0,10):day;
   return [local(start),local(exclusive&&Number(end)>Number(start)?Number(end)-1:end)];
@@ -63,23 +69,24 @@ function dateRange(start,end,exclusive=false,utc=false){
 export function calendarEvents(doc,c,layers){
   const events=[];
   function add(r,title,start,end,fill,stripe,extra={}) {events.push({r,title,start,end,fill,stripe,...extra});}
-  for(const r of c.active){
+  const candidates=[...c.active.filter(r=>!r.fields.completedAt),...c.tasks.filter(r=>r.fields.completedAt)];
+  for(const r of candidates){
     const f=r.fields,done=!!f.completedAt,routine=['CLEANING','ITEMS'].includes(f.area);
     if(f.isGroup==='1'||(routine?(!done||!layers.routines):done?!layers.done:!layers.planned))continue;
     if(!done&&!f.dueAt)continue;
-    const [start,end]=done?[day(f.completedAt),day(f.completedAt)]:dateRange(f.plannedStartAt||f.dueAt,f.dueAt,f.planTimed==='1'&&!!f.plannedStartAt);
+    const range=plannedRange(f),span=range && range[0]<range[1];
+    const [start,end]=done&&!span?[day(f.completedAt),day(f.completedAt)]:range;
     const opt=ancestry(r.uid,c.map,'previousTaskId').map(p=>c.settings.get(p.uid)).find(Boolean);
     const special=opt?.occasion?opt.occasion!=='none':/生日|纪念日|birthday|anniversary/i.test(f.title);
     const color=get(doc,'categories',f.area)?.fields.color;
     const stripe=special?'#F59E0B':Number(color)?'#'+(Number(color)>>>0).toString(16).padStart(8,'0').slice(-6):f.area==='STUDY'?'#0EA5E9':'#00C853';
-    add(r,(special?'🎂 ':'')+f.title,start,end,special?'#FFEDD5':stripe+'23',stripe,{done,drag:true});
+    add(r,(done&&span?'✓ ':'')+(special?'🎂 ':'')+f.title,start,end,special?'#FFEDD5':stripe+'23',stripe,{done,drag:true});
   }
   if(layers.imports)for(const r of rows(doc,'imported_calendar_events')){
     const f=r.fields,[start,end]=dateRange(f.startAt,f.endAt,true,f.allDay==='1'),birth=/生日|纪念日|birthday|anniversary/i.test(f.title+f.calendarName);
     add(r,(birth?'🎂 ':'')+f.title,start,end,birth?'#FFEDD5':'#E0F2FE',birth?'#F59E0B':'#0EA5E9');
   }
   if(layers.focus)for(const r of rows(doc,'timer_entries')){const d=day(r.fields.completedAt);add(r,'◷ '+r.fields.title,d,d,'#F1F5F9','#94A3B8');}
-  if(layers.trips)for(const r of c.trips)add(r,'✈ '+(r.fields.location||'外出'),day(r.fields.startAt),day(r.fields.endAt||Date.now()),'#DCFCE7','#15803D');
   return events;
 }
 export function renderCalendar(doc,c,month,layers){
@@ -95,9 +102,27 @@ export function renderCalendar(doc,c,month,layers){
       return button('open',esc(e.title),address(e.r.table,e.r.uid)+' data-origin="'+days[left]+'" '+(e.drag?'draggable="true"':'')+' class="event '+(e.done?'finished':'')+'" title="'+esc(e.title)+'" style="grid-column:'+(left+1)+' / span '+(right-left+1)+';grid-row:'+(lane+1)+';--fill:'+e.fill+';--stripe:'+e.stripe+'"');
     });
     html+='<div class="week" data-start="'+start+'" style="min-height:'+Math.max(82,30+21*lanes.length)+'px">'+days.map((d,i)=>{
-      const work=get(doc,'work_overrides',d),off=work?work.fields.isWorking==='0':i>=5;
-      return '<div class="daycell '+(off?'off ':'')+(d.startsWith(month)?'':'other')+'" data-drop="'+d+'"><button type="button" class="day-number '+(d===day()?'current':'')+'" data-day="'+d+'" aria-label="在 '+d+' 录入事项">'+Number(d.slice(-2))+'</button></div>';
+      const work=workDay(doc,d), places=layers.locations?locationsOn(c.locations,d):[];
+      const label=places.length?'<button class="day-city" type="button" title="'+
+        esc(places.map(place=>locationLabel(place)+' · '+place.city).join('\n'))+'">📍'+esc(locationSummary(places))+'</button>':'';
+      const badge=layers.work&&work.badge?'<span class="work-badge '+(work.working?'makeup':'rest')+'">'+work.badge+'</span>':'';
+      return '<div class="daycell '+(!work.working?'off ':'')+(d.startsWith(month)?'':'other')+'" data-drop="'+d+'"><div class="day-heading"><button type="button" class="day-number '+(d===day()?'current':'')+'" data-day="'+d+'" aria-label="'+d+' 日期设置">'+Number(d.slice(-2))+'</button>'+label+badge+'</div></div>';
     }).join('')+'<div class="events">'+bars.join('')+'</div></div>';
   }
   document.querySelector('#calendar').innerHTML=html;
+}
+
+
+export function renderTrash(doc,c) {
+  const records=trashEntries(doc);
+  document.querySelector('#trash-count').textContent=records.length;
+  document.querySelector('#trash-list').innerHTML=records.map(entry=>{
+    const task=entry.task;
+    const date=task.dueAt ? [task.plannedStartAt,task.dueAt].filter(Boolean).map(time=>day(time)).join(' 至 ') :
+      task.planScope==='week' ? '周计划 '+(task.weekOf || '') : '无日期';
+    const time=new Date(entry.deletedAt).toLocaleString('zh-CN',{hour12:false});
+    return '<article class="trash-row" data-trash="'+esc(entry.uid)+'"><strong>'+esc(task.title)+'</strong><small>'+
+      esc((c.categories.get(task.area)||task.area)+' · '+date+' · 删除于 '+time)+'</small><div>'+
+      button('restore-trash','恢复')+button('purge-trash','彻底删除','class="danger"')+'</div></article>';
+  }).join('')||vacant('回收站为空');
 }
